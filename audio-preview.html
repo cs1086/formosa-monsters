@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>貓哥夢 · 聲音選樣 v3</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f7f6f0;color:#183d38;font:16px/1.5 system-ui,"Microsoft JhengHei",sans-serif}
+main{max-width:610px;margin:auto;padding:22px 18px 36px}
+h1{font-size:1.55rem;letter-spacing:.03em;margin:0}
+h2{font-size:1.07rem;margin:0}
+p{margin:3px 0 10px;color:#536763;font-size:.9rem}
+header{position:sticky;top:0;background:#f7f6f0;padding:9px 0;border-bottom:1px solid #bacac2}
+section{border-bottom:1px solid #d7ddd5;padding:15px 0}
+section:last-child{border:0}
+b{display:inline-block;color:#a64a20;margin-right:10px}
+div{display:grid;gap:9px;grid-template-columns:repeat(2,1fr)}
+#fx{grid-template-columns:repeat(3,1fr)}
+button{font:inherit;font-weight:600;border:1px solid #adc6bb;background:#fffefa;color:inherit;border-radius:10px;padding:10px 3px;min-height:46px;cursor:pointer;touch-action:manipulation}
+button[aria-pressed=true],button:active{background:#176558;color:white;border-color:#176558}
+button:focus-visible,input:focus-visible{outline:3px solid #cb7039}
+ .controls{display:flex;align-items:center;gap:8px}
+input{width:0;flex:1;min-height:40px;accent-color:#176558}
+#stop{padding:8px 18px;background:#24453f;color:white;border:0}
+small{display:block;font-size:.85rem;margin-top:4px;font-variant-numeric:tabular-nums}
+@media(max-width:355px){#fx{grid-template-columns:repeat(2,1fr)}}
+</style>
+<main>
+<h1>貓哥夢 · 聲音選樣 v3</h1>
+<p>同一個短動機，三種配器。全為原創草樣，尚未套用遊戲。</p>
+<header>
+<div class="controls"><label for="vol">音量</label> <input aria-label="音量" id="vol" type="range" min="0" max="100" value="28"><output id="level">28%</output><button type="button" id="stop">停止</button></div>
+<small id="state" role="status">點選場景試聽，每段六小節。</small>
+</header>
+<section><h2><b>A</b>溫暖環島</h2><p>木吉他與氣音竹笛，迎戰時交給弦樂與鼓。</p><div class="pair"></div></section>
+<section><h2><b>B</b>電影管弦</h2><p>鋼琴、柔弦與圓號，低弦切分帶動戰局。</p><div class="pair"></div></section>
+<section><h2><b>C</b>在地音色</h2><p>笛、琵琶與大提琴，戰鬥加入柔化的簧片與脈波。</p><div class="pair"></div></section>
+<section><h2>動作與結果</h2><p>可單獨點聽，也可以在配樂中比較。</p><div id="fx"></div><span id="fxState" role="status"></span></section>
+</main>
+<script>
+'use strict';
+const el=id=>document.getElementById(id), state=el('state'), vol=el('vol');
+let ctx,master,noise,fxHint=0;
+const active=new Set(),waves=new Map(),pending=new Map(),voices=new Map();
+const lastFX=Array(6).fill(-Infinity);
+const now=()=>ctx.currentTime;
+function gain(out,value){
+ const n=ctx.createGain();n.gain.value=value;n.connect(out);return n;
+}
+function init(){
+ if(ctx)return;
+ const AC=window.AudioContext||window.webkitAudioContext;
+ ctx=new AC();
+ const comp=ctx.createDynamicsCompressor();
+ comp.threshold.value=-13;comp.knee.value=9;comp.ratio.value=3;
+ comp.attack.value=.004;comp.release.value=.16;comp.connect(ctx.destination);
+ master=gain(comp,syncVolume());
+ noise=ctx.createBuffer(1,ctx.sampleRate,ctx.sampleRate);
+ const a=noise.getChannelData(0);
+ for(let i=0;i<a.length;i++)a[i]=Math.random()*2-1;
+ ctx.onstatechange=()=>{
+  if(ctx.state!=='running'&&(active.size||ctx.state==='closed'||ctx.state==='interrupted'))hide();
+ };
+}
+function cancel(lane){
+ const req=pending.get(lane);
+ if(!req)return;
+ clearTimeout(req.timer);
+ pending.delete(lane);
+}
+function activate(event,lane,fn){
+ if(!event.isTrusted||document.hidden)return;
+ cancel(lane);
+ const req={expires:performance.now()+2500,hint:lane==='music'?0:++fxHint};
+ pending.set(lane,req);
+ const current=()=>pending.get(lane)===req;
+ function show(text){
+  if(lane==='music')state.textContent=text;
+  else if(req.hint===fxHint)el('fxState').textContent=text;
+ }
+ function failed(){
+  if(!current())return;
+  cancel(lane);
+  if(!document.hidden)show('無法播放，請再點一次。');
+ }
+ function play(){
+  if(!current())return;
+  if(document.hidden){cancel(lane);return}
+  if(ctx.state!=='running'||performance.now()>=req.expires){failed();return}
+  try{
+   syncVolume();
+   fn();
+   if(!current())return;
+   if(lane!=='music')show('');
+   cancel(lane);
+  }
+  catch{
+   const g=voices.get(lane);
+   if(g&&!g.armed)dispose(g);
+   failed();
+  }
+ }
+ function ready(){
+  if(!current())return;
+  clearTimeout(req.timer);
+  if(performance.now()>=req.expires){failed();return}
+  if(document.hidden){cancel(lane);return}
+  if(ctx.state!=='running'){failed();return}
+  if(lane==='music'){
+   sweep();fade(voices.get(lane),.045);
+   mark(null);show('準備播放…');
+   req.timer=setTimeout(play,24);
+  }else play();
+ }
+ try{
+  init();
+  show('');
+  if(ctx.state==='running'){ready();return}
+  show('正在開啟聲音…');
+  req.timer=setTimeout(failed,2500);
+  ctx.resume().then(ready,failed);
+ }catch{failed()}
+}
+function group(lane,level,start){
+ const g={lane,out:gain(master,level),sources:[],start};
+ active.add(g);voices.set(lane,g);return g;
+}
+function dispose(g){
+ if(!active.delete(g))return;
+ if(voices.get(g.lane)===g)voices.delete(g.lane);
+ if(g.clock){
+  g.clock.onended=null;
+  try{g.clock.stop()}catch{}
+  g.clock.disconnect();
+ }
+ g.out.disconnect();
+ for(const s of g.sources){try{s.stop()}catch{}s.disconnect()}
+ g.sources.length=0;
+}
+// A silent end marker follows audio time even if wall timers are delayed.
+function done(g,t){
+ g.end=t;
+ const clock=g.clock=ctx.createConstantSource();
+ clock.offset.value=0;clock.connect(g.out);
+ clock.onended=()=>{
+  if(!active.has(g))return;
+  const last=voices.get(g.lane)===g;
+  dispose(g);
+  if(last&&g.lane==='music'&&!pending.has('music')){
+   mark(null);state.textContent='播放完畢';
+  }
+ };
+ clock.start();clock.stop(t);g.armed=true;
+}
+function sweep(){
+ const t=now();
+ for(const g of active)if(g.fading&&g.end<=t)dispose(g);
+}
+function fade(g,d){
+ if(!g||!active.has(g)||g.fading)return;
+ const t=now();
+ if(ctx.state!=='running'||t<g.start||t>=g.end){dispose(g);return}
+ g.fading=true;
+ if(voices.get(g.lane)===g)voices.delete(g.lane);
+ const p=g.out.gain;
+ g.end=Math.min(g.end,t+d);
+ p.setValueAtTime(p.value,t);p.linearRampToValueAtTime(0,g.end);
+ for(const s of g.sources){try{s.stop(g.end)}catch{}}
+ g.clock.stop(g.end);
+}
+function mark(btn){
+ document.querySelectorAll('.pair button').forEach(x=>x.setAttribute('aria-pressed',String(x===btn)));
+}
+function halt(immediate=false){
+ for(const lane of pending.keys())cancel(lane);
+ fxHint++;el('fxState').textContent='';
+ lastFX.fill(-Infinity);
+ for(const g of active)immediate?dispose(g):fade(g,.022);
+ mark(null);state.textContent='已停止';
+}
+el('stop').onclick=()=>halt();
+let volumeTarget;
+function syncVolume(smooth=false){
+ const percent=Number(vol.value),target=percent/100;
+ const label=percent+'%';
+ if(el('level').textContent!==label)el('level').textContent=label;
+ if(master&&(smooth||target!==volumeTarget||target===0)){
+  const p=master.gain,t=now();
+  p.cancelScheduledValues(t);
+  if(smooth){
+   p.setTargetAtTime(target,t,.012);
+   if(target===0)p.setValueAtTime(0,t+.065);
+  }else p.setValueAtTime(target,t);
+ }
+ volumeTarget=target;
+ return target;
+}
+vol.oninput=()=>syncVolume(true);
+syncVolume();
+window.addEventListener('pageshow',()=>{
+ if(!active.size)volumeTarget=undefined;
+ syncVolume();
+ // History traversal may restore form controls after pageshow.
+ setTimeout(()=>syncVolume(),0);
+});
+function hide(){halt(true)}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)hide()});
+window.addEventListener('pagehide',hide);
+window.addEventListener('blur',hide);
+// Harmonic weights, onset, release, natural decay and relative level.
+const colors={
+ guitar:[[1,.49,.24,.07,.12,.045],.005,.18,3.1,.94],
+ flute:[[1,.19,.09,.033],.048,.099,.48,.86],
+ string:[[1,.53,.35,.18,.11,.088,.052],.033,.11,.69,.85],
+ soft:[[1,.38,.18,.09,.06],.145,.27,.42,.74],
+ cello:[[1,.69,.33,.2,.13,.08],.042,.12,.84,.92],
+ piano:[[1,.54,.14,.11,.05,.04],.006,.25,2.35,.98],
+ horn:[[1,.72,.38,.14,.05],.078,.17,.59,.9],
+ pipa:[[1,.3,.41,.13,.07,.09,.055],.003,.115,3.6,.96],
+ reed:[[1,.23,.39,.1,.14,.045],.024,.086,.86,.81],
+ pulse:[[1,.51,.05,-.19,-.12,.01,.052],.009,.075,1.5,.75],
+ clay:[[1,.12,.05],.003,.19,3.8,.94]
+};
+function emit(g,s,t,end){
+ g.sources.push(s);s.start(t);s.stop(end+.006);
+}
+function env(out,t,d,v,a,r,k){
+ const n=gain(out,0),p=n.gain;
+ p.setValueAtTime(0,t);p.linearRampToValueAtTime(v,t+Math.min(a,.55*d));
+ p.exponentialRampToValueAtTime(Math.max(.00001,v*Math.exp(-k*d)),t+d);
+ p.linearRampToValueAtTime(0,t+d+r);return n;
+}
+function wind(g,t,d,f,to,v,q=.95,a=.01){
+ const s=ctx.createBufferSource(),b=ctx.createBiquadFilter();
+ s.buffer=noise;b.type='bandpass';b.Q.value=q;
+ b.frequency.setValueAtTime(f,t);b.frequency.exponentialRampToValueAtTime(to,t+d);
+ s.connect(b);b.connect(env(g.out,t,d,v,a,.024,3/d));
+ emit(g,s,t,t+d+.024);
+}
+function tone(g,t,d,f,v,name,end=f){
+ const [partials,a,r,k,scale]=colors[name];
+ if(!waves.has(name))waves.set(name,ctx.createPeriodicWave(new Float32Array(partials.length+1),new Float32Array([0,...partials])));
+ const s=ctx.createOscillator();s.setPeriodicWave(waves.get(name));
+ s.frequency.setValueAtTime(f*(a>.02 ? 0.993:1.003),t);
+ s.frequency.exponentialRampToValueAtTime(f,t+Math.min(d*.2,.044));
+ s.frequency.exponentialRampToValueAtTime(end,t+d);
+ if(a>.02&&d>.24){
+  for(let j=.14;j<d;j+=.053)s.detune.linearRampToValueAtTime(5*Math.sin(j*31),t+j);
+ }
+ s.connect(env(g.out,t,d,v*scale,a,r,k));emit(g,s,t,t+d+r);
+ if(name==='flute')wind(g,t,Math.min(d,.23),1950,1120,v*.34,1.4,.025);
+ if(name==='pipa'||name==='guitar')wind(g,t,.043,2300,900,v*.23);
+}
+// Each phrase uses scale degrees. Positions are fractions of a four-part bar.
+const plans=[
+ [96,4,67,[0,2,4,5,7,9,11],[0,3,5,1,4,0],'flute','guitar',1],
+ [144,4,67,[0,2,3,5,7,8,10],[0,5,3,6,4,0],'string','flute',.87],
+ [76,3,65,[0,2,4,6,7,9,11],[0,1,5,2,1,0],'piano','horn',1.03],
+ [126,4,65,[0,2,3,5,7,8,10],[0,3,5,1,6,0],'horn','piano',.92],
+ [106,4,67,[0,2,4,5,7,9,10],[0,6,3,0,6,0],'flute','pipa',.99],
+ [152,4,67,[0,2,3,5,7,9,10],[0,6,4,3,6,0],'reed','pulse',.93]
+];
+const hook=[0,2,1,5,4];
+const shapes=[
+ [0,.75,1.25,2.25,3],[0,.5,.875,1.75,2.5],
+ [0,1,1.5,2.66,3.33],[0,.75,1,2.5,3],
+ [.25,.75,1.5,2.5,3],[0,.375,1,1.75,2.25]
+];
+function arrange(i,btn,label){
+ const [bpm,meter,key,scale,roots,lead,reply,trim]=plans[i],fight=i%2;
+ const start=now()+.041,g=group('music',trim,start),u=60/bpm*meter/4;
+ const freq=n=>440*2**((key+12*Math.floor(n/7)+scale[(n%7+7)%7]-69)/12);
+ function note(bar,x,n,len,voice,v){
+  const t=start+(4*bar+x)*u;
+  tone(g,t,len*u,freq(n),v*(.97+.03*Math.cos(7*x+bar)),voice);
+  if((voice==='soft'||voice==='string')&&len>.5)tone(g,t+.012,len*u,freq(n)*1.004,v*.26,voice);
+ }
+ function phrase(bar,notes,times,voice,v,gate=.76){
+  notes.forEach((n,j)=>note(bar,times[j],n,((times[j+1]??4)-times[j])*gate,voice,v*(j===0?1.08:1)));
+ }
+ for(let b=0;b<6;b++){
+  const root=roots[b],bass=root-14,ch=[root-7,root-5,root-3],last=b===5;
+  const play=(x,n,d,s,v)=>note(b,x,n,d,s,v);
+  const drum=(x,strong)=>{
+   const t=start+(4*b+x)*u;
+   if(strong)tone(g,t,.095,143,.115,'guitar',68);
+   wind(g,t,strong ? 0.082:.118,strong?820:2250,strong?330:1050,strong ? 0.105:.135);
+  };
+  if(i===0){
+   play(0,bass,1.55,'guitar',.154);
+   if(!last)play(2,bass+4,1.23,'guitar',.11);
+   [0,.52,1.5,2.48,3.25].forEach((x,j)=>{
+    if(!last||j<3)play(x,ch[[1,2,0,2,1][j]],.72,'guitar',j===2 ? 0.082:.066);
+   });
+  }else if(i===2){
+   for(const n of ch)play(0,n,3.58,'soft',.047);
+   play(0,bass,2.66,'cello',.09);
+   if(!last)play(2.68,bass+(b%2?1:4),.91,'piano',.094);
+   if(b===1||b===4)play(.4,ch[2],2.5,'horn',.083);
+  }else if(i===4){
+   play(0,bass,1.82,'cello',.098);
+   if(!last)play(2.5,bass+(b===4?1:4),1.14,'cello',.076);
+   [0,.33,.66,1.75,2,3.5].forEach((x,j)=>{
+    if(!last||j<3)play(x,ch[[0,1,2,1,2,0][j]],j===2 ? 0.79:.32,'pipa',.082);
+   });
+  }else{
+   const pattern=i===1?[0,1,1.5,2.5,3]:i===3?[0,.75,1.75,2.5,3.5]:[0,.5,1.5,2,2.75,3.5];
+   pattern.forEach((x,j)=>{
+    if(last&&j>1)return;
+    play(x,bass+[0,4,0,2,4,3][j],i===3 ? 0.48:.32,'cello',j===0 ? 0.141:.104);
+    if(j%2)play(x,ch[1],.29,i===5?'pulse':'string',.091);
+   });
+   if(i===3)for(const n of ch.slice(0,2))play(.5,n,2.43,'soft',.049);
+   if(i===5&&!last)play(1,ch[2],.53,'pipa',.094);
+   drum(0,true);
+   if(!last){
+    drum(i===3?1.5:1,false);drum(i===1?2.5:2,true);drum(3,false);
+    if(i===3)for(const x of [.5,1.5,2.5,3.5])wind(g,start+(b*4+x)*u,.05,4920,3000,.049);
+   }
+  }
+ }
+ const v=[.139,.154,.187,.167,.144,.158][i];
+ phrase(0,hook,shapes[i],lead,v);
+ phrase(1,i===2?[3,2,1]:[2,1,-1],fight?[.5,1,2]:[.5,1.5,2.25],reply,v*.89,.68);
+ phrase(2,[2,4,5],fight?[0,.5,1]:[0,.75,1.25],lead,v,.45);
+ phrase(3,i===4?[5,4,2,1,0]:[4,2,3,1],i===4?[.25,.5,1,1.5,2.5]:fight?[0,.75,1.25,2.5]:[.33,1,2,2.67],reply,v*.9);
+ phrase(4,[0,2,1,5,i===2?6:3],shapes[i],lead,v,.65);
+ phrase(5,[2,1,0],[0,fight ? 0.5:.75,1.5],lead,v,.81);
+ mark(btn);state.textContent=label+'　約 '+Math.round(24*u)+' 秒';
+ done(g,start+24*u+.35);
+}
+document.querySelectorAll('.pair').forEach((row,k)=>{
+ ['淡水探索','道館戰'].forEach((name,j)=>{
+  const btn=document.createElement('button'),label='ABC'[k]+' · '+name;
+  btn.textContent='▶ '+name;btn.setAttribute('aria-label',label);btn.setAttribute('aria-pressed','false');
+  btn.onclick=e=>activate(e,'music',()=>arrange(k*2+j,btn,label));
+  row.append(btn);
+ });
+});
+function cue(i,lane){
+ const at=now();
+ if(at-lastFX[i]<.095)return;
+ lastFX[i]=at;
+ sweep();fade(voices.get(lane),.018);
+ const t=at+.012,g=group(lane,1,t);
+ const tap=(x,d,f,v,end=f,name='clay')=>tone(g,t+x,d,f,v,name,end);
+ const air=(x,d,f,to,v,a)=>wind(g,t+x,d,f,to,v,1.05,a);
+ if(i===0){tap(0,.047,660,.115);tap(.05,.076,925,.146)}
+ if(i===1){tap(0,.048,545,.125,450,'guitar');tap(.059,.062,348,.158,287,'guitar')}
+ if(i===2){air(0,.085,2150,460,.51,.002);tap(0,.092,247,.245,89,'guitar');tap(.012,.056,540,.11,260,'pipa')}
+ if(i===3)air(0,.151,3350,1240,.35,.031);
+ if(i===4){
+  air(0,.036,1820,870,.34,.002);tap(0,.043,512,.165,259,'pipa');
+  tap(.095,.43,759,.18);tap(.1,.23,1536,.042);tap(.209,.23,506,.091,506,'guitar');
+ }
+ if(i===5){air(0,.183,580,1880,.46,.035);air(.094,.245,2240,710,.34,.054)}
+ done(g,t+.79);
+}
+['確認','返回','命中','落空','捕捉成功','脫逃'].forEach((name,i)=>{
+ const btn=document.createElement('button');btn.textContent=name;
+ const lane=i<4?'action':i===4?'caught':'escape';
+ btn.onclick=e=>activate(e,lane,()=>cue(i,lane));el('fx').append(btn);
+});
+</script>
+</html>
